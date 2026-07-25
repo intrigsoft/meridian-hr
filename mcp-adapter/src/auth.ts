@@ -18,6 +18,14 @@
  * The artifact is a credential. It is never logged, never returned in a tool result.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
+
+/** The resolved Meridian artifact for the in-flight tool call. mcp-http.ts runs
+ *  each tool-call request inside `artifactStore.run(artifact, …)` so `rawArtifact`
+ *  reads it here (a header mutation would NOT reach the handler — the SDK
+ *  snapshots the original request headers into `requestInfo`). */
+export const artifactStore = new AsyncLocalStorage<string>();
+
 export type Artifact =
   | { mode: "session"; value: string }
   | { mode: "persona"; value: string };
@@ -33,12 +41,19 @@ const BEARER = /^Bearer\s+/i;
 /** Pull the raw artifact string for this call: the per-call `Authorization` header if the
  *  transport supplied one (HTTP), else the env fallback (stdio/local). Never logs it. */
 export function rawArtifact(extra?: ToolExtra): string {
+  // The authoritative source over Streamable HTTP: the artifact mcp-http.ts
+  // resolved from the hub's JWT and stashed for this request. The SDK snapshots
+  // the ORIGINAL request headers into `requestInfo`, so a header mutation never
+  // reaches here — the ALS does.
+  const fromStore = artifactStore.getStore();
+  if (fromStore) return fromStore;
+
   const headers = extra?.requestInfo?.headers ?? {};
   const raw = headers.authorization ?? headers.Authorization; // web Headers lowercases
   const auth = Array.isArray(raw) ? raw[0] : raw;
   if (typeof auth === "string" && BEARER.test(auth)) return auth.replace(BEARER, "").trim();
 
-  // Local fallbacks (no per-call header, e.g. stdio): an explicit artifact, or a persona.
+  // Local fallbacks (no per-call context, e.g. stdio): an explicit artifact, or a persona.
   const env = process.env.MERIDIAN_ARTIFACT?.trim();
   if (env) return env;
   const persona = process.env.MERIDIAN_PERSONA?.trim() || "priya.nair";

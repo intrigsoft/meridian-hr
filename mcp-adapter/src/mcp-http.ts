@@ -19,6 +19,7 @@ import { createServer, type IncomingMessage, type ServerResponse, type Server as
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { createMeridianMcpServer } from "./mcp-server.js";
 import { mintSessionToken, resolveSessionArtifact, sessionCount } from "./auth-broker.js";
+import { artifactStore } from "./auth.js";
 
 const HUB_URL = (process.env.DIOSC_HUB_URL ?? "http://localhost:3333").replace(/\/$/, "");
 const HUB_API_KEY = process.env.DIOSC_HUB_API_KEY ?? "";
@@ -115,8 +116,9 @@ export function createMeridianHttpServer(): HttpServer {
     // Token exchange at the transport boundary: tool calls must present the JWT
     // this adapter issued; it is swapped for the cached Meridian artifact so the
     // adapter internals never see (or forward) the JWT.
+    let artifact: string | null = null;
     if (rpc?.method === "tools/call") {
-      const artifact = await resolveSessionArtifact(
+      artifact = await resolveSessionArtifact(
         Array.isArray(req.headers.authorization) ? req.headers.authorization[0] : req.headers.authorization,
       );
       if (!artifact) {
@@ -127,17 +129,27 @@ export function createMeridianHttpServer(): HttpServer {
           { "WWW-Authenticate": 'Bearer resource="meridian-mcp", error="invalid_token"' },
         );
       }
-      req.headers.authorization = `Bearer ${artifact}`;
     }
 
-    // Stateless: throwaway server+transport for this one request.
-    const server = createMeridianMcpServer();
-    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
-    res.on("close", () => {
-      void transport.close();
-      void server.close();
-    });
-    await server.connect(transport);
-    await transport.handleRequest(req, res, body);
+    // Stateless: throwaway server+transport for this one request. Run inside the
+    // ALS so the adapter reads the exchanged artifact from `artifactStore` — a
+    // header mutation would NOT reach it (the SDK snapshots the original request
+    // headers into `requestInfo`).
+    const runTransport = async () => {
+      const server = createMeridianMcpServer();
+      const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+      res.on("close", () => {
+        void transport.close();
+        void server.close();
+      });
+      await server.connect(transport);
+      await transport.handleRequest(req, res, body);
+    };
+
+    if (artifact) {
+      await artifactStore.run(artifact, runTransport);
+    } else {
+      await runTransport();
+    }
   });
 }
