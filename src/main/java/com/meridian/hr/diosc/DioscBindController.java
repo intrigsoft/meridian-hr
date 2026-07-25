@@ -30,11 +30,12 @@ import java.util.Map;
  *
  * OAuth-style broker flow (MCP spec 2025-11-25): the app does NOT talk to the
  * hub, and the device cookie never reaches it. We hand identity + the artifact
- * ({@code session:<meridian_device>}) to the MCP adapter's {@code /auth/bind};
- * the adapter caches the artifact, mints an audience-bound JWT referencing it,
- * and registers that JWT with the hub. On each tool call the adapter validates
- * the JWT and exchanges it for the cached artifact — credential-blind end to
- * end. Requires a signed-in Meridian session.
+ * ({@code session:<meridian_device>}) to the MCP adapter's {@code /bind} — the
+ * adapter is built on {@code @intrigsoft/dioschub-mcp-server}, which caches the
+ * artifact, mints an audience-bound handle-JWT referencing it, and registers that
+ * handle with the hub. On each tool call the framework validates the handle and
+ * exchanges it for the cached artifact — credential-blind end to end. Requires a
+ * signed-in Meridian session.
  */
 @RestController
 @RequestMapping("/api/diosc")
@@ -82,17 +83,19 @@ public class DioscBindController {
         identity.put("role", Map.of("id", u.accessRole.key, "name", u.accessRole.key));
         String artifact = "session:" + device;
 
+        // The framework's /bind contract: connectionId (the hub wsId) + the opaque
+        // `artifacts` (here the session:<device> string) + optional identity.
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("wsId", wsId);
+        payload.put("connectionId", wsId);
         payload.put("identity", identity);
-        payload.put("artifact", artifact);
+        payload.put("artifacts", artifact);
 
         HttpRequest.Builder builder = HttpRequest.newBuilder()
-                .uri(URI.create(props.getMcpUrl().replaceAll("/$", "") + "/auth/bind"))
+                .uri(URI.create(props.getMcpUrl().replaceAll("/$", "") + "/bind"))
                 .timeout(Duration.ofSeconds(10))
                 .header("content-type", "application/json");
         if (!props.getBindSecret().isBlank()) {
-            builder.header("x-bind-secret", props.getBindSecret());
+            builder.header("x-admin-key", props.getBindSecret());
         }
         HttpRequest req = builder
                 .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(payload)))
@@ -101,7 +104,7 @@ public class DioscBindController {
         HttpResponse<String> res = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
         if (res.statusCode() < 200 || res.statusCode() >= 300) {
             // Never log the payload — it carries the device artifact.
-            log.error("adapter /auth/bind failed ({}) for ws={} user={}", res.statusCode(), wsId, u.id);
+            log.error("adapter /bind failed ({}) for ws={} user={}", res.statusCode(), wsId, u.id);
             return ResponseEntity.status(502).body(Map.of("error", "bind failed"));
         }
 

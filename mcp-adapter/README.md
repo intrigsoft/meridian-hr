@@ -8,19 +8,22 @@ its existing HTML interface from the outside, the same way a browser does.
 ## How it works
 
 ```
-Meridian ──POST /auth/bind (identity + artifact)──►  this adapter  ──mints JWT──►  Hub
-Hub ──MCP over Streamable HTTP (Bearer JWT)──────►  this adapter  ──HTTP + HTML──►  Meridian
-   (the token broker)                                (the front door)
+Meridian ──POST /bind (identity + artifact)──►  this adapter  ──mints handle-JWT──►  Hub
+Hub ──MCP over Streamable HTTP (Bearer handle)──►  this adapter  ──HTTP + HTML──►  Meridian
+   (@intrigsoft/dioschub-mcp-server)                (the front door)
 ```
 
-**Token broker (MCP authorization spec 2025-11-25).** The adapter is an OAuth-style
-resource server that accepts only tokens issued *for itself* — and it is also the issuer.
+**Token broker (MCP authorization spec 2025-11-25).** The adapter is built on
+[`@intrigsoft/dioschub-mcp-server`](https://github.com/intrigsoft/dioschub-mcp-server-node)
+(vendored as its npm tarball until the framework ships to public npm), which owns the
+OAuth-style exchange: it accepts only tokens issued *for itself* — and is also the issuer.
 At bind time Meridian POSTs the visitor's identity + artifact (`session:<meridian_device>`)
-to the adapter's `/auth/bind`; the adapter **caches the artifact**, mints a short-lived
-audience-bound **HS256 JWT** referencing it, and registers that JWT with the hub. The hub
-holds only the JWT (never the cookie). On each tool call the hub presents the JWT; the HTTP
-layer validates it and **swaps in the cached artifact** before the transport runs — no token
-passthrough upstream. Per tool call the adapter then:
+to the framework's `/bind` (authenticated with the admin bind key); the framework **caches
+the artifact**, mints a short-lived audience-bound **HS256 handle-JWT** referencing it, and
+registers that handle with the hub. The hub holds only the handle (never the cookie). On
+each tool call the hub presents the handle; the framework validates it and **resolves the
+cached artifact**, handing it to the tool as `ctx.auth` — no token passthrough upstream. Per
+tool call the adapter then:
 
 1. **Session** — resolves the caller's identity from the exchanged artifact,
    with no shared/singleton session, so two users never cross wires. Two artifact shapes:
@@ -55,24 +58,23 @@ session is allowed to act. There is no side door to bypass.
 npm install
 npm run build
 npm run mcp:http                    # Streamable HTTP server on :5175/mcp — what the hub connects to
-npm run mcp                         # stdio server (MCP Inspector / local drives)
 
 npm run verify                      # direct-engine domain-slice suite vs staging
-npm run verify:hub                  # transport + BYOA seam: real MCP client, per-call Authorization
+npm run verify:hub                  # transport + BYOA seam: bind an artifact, call carrying the handle-JWT
 ```
 
-Env: `MERIDIAN_BASE_URL` (default staging), `PORT`/`MERIDIAN_MCP_PORT` (HTTP, default 5175).
-For stdio (no per-call header) identity comes from `MERIDIAN_ARTIFACT` (`persona:…` / `session:…`)
-or the `MERIDIAN_PERSONA` shorthand (default `priya.nair`).
+Env: `MERIDIAN_BASE_URL` (default staging), `PORT`/`MERIDIAN_MCP_PORT` (HTTP, default 5175),
+plus the bind/hub secrets (`MCP_BIND_SECRET`, `MCP_JWT_SECRET`, `DIOSC_HUB_URL`,
+`DIOSC_HUB_API_KEY`) — see `.env.example`. The framework is HTTP-only; there is no stdio entry.
 
 ## Register in DioscHub
 
 Attach as an MCP instance: transport **http**, serverUrl **`http://<host>:5175/mcp`**, no static
-auth. The hub forwards each session's bound artifact — the adapter's own JWT — as the
-`Authorization` header on every call; the adapter exchanges it for the cached session, and
-Meridian's own RBAC gates each action. The adapter performs the hub bind, so `DIOSC_HUB_URL` +
-an admin `auth:bind` key and the signing/bind secrets (`MCP_JWT_SECRET`, `MCP_BIND_SECRET`) live
-here (see `.env.example`).
+auth (a credential-less "conduit" instance). The hub forwards each session's bound handle — the
+framework's handle-JWT — as the `Authorization` header on every call; the framework resolves the
+cached artifact, and Meridian's own RBAC gates each action. The adapter performs the hub bind, so
+`DIOSC_HUB_URL` + an admin `auth:bind` key and the signing/bind secrets (`MCP_JWT_SECRET`,
+`MCP_BIND_SECRET`) live here (see `.env.example`).
 
 ## Tools
 
