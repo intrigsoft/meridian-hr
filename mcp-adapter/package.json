@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "HTML front-door MCP adapter for the Meridian HR sample \u2014 drives the server-rendered UI as a legacy app with no REST API (DioscHub integration demo).",
+  "description": "HTML front-door MCP adapter for the Meridian HR sample — drives the server-rendered UI as a legacy app with no REST API (DioscHub integration demo).",
   "license": "MIT",
   "bin": {
     "meridian-hr-mcp": "dist/server.js",
@@ -17,7 +17,7 @@
     "verify:hub": "tsx scripts/verify-hub.ts"
   },
   "dependencies": {
-    "@intrigsoft/dioschub-mcp-server": "file:vendor/dioschub-mcp-server-0.2.0.tgz",
+    "@intrigsoft/dioschub-mcp-server": "file:vendor/dioschub-mcp-server-0.2.1.tgz",
     "@modelcontextprotocol/sdk": "^1.12.0",
     "cheerio": "^1.0.0",
     "zod": "^4.4.3"
