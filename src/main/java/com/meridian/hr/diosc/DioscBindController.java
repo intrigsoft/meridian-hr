@@ -28,14 +28,17 @@ import java.util.Map;
  * cookies included). We resolve the caller from the {@code meridian_device}
  * cookie — the exact same session Meridian's own pages trust.
  *
- * OAuth-style broker flow (MCP spec 2025-11-25): the app does NOT talk to the
- * hub, and the device cookie never reaches it. We hand identity + the artifact
- * ({@code session:<meridian_device>}) to the MCP adapter's {@code /bind} — the
- * adapter is built on {@code @intrigsoft/dioschub-mcp-server}, which caches the
- * artifact, mints an audience-bound handle-JWT referencing it, and registers that
- * handle with the hub. On each tool call the framework validates the handle and
- * exchanges it for the cached artifact — credential-blind end to end. Requires a
- * signed-in Meridian session.
+ * We then mint a <b>scoped assistant grant</b> ({@link AssistantGrant}) — a
+ * short-lived, audience-bound, HMAC-signed delegation token — and hand THAT (not
+ * the raw device cookie) as the artifact ({@code grant:<jwt>}) to the MCP adapter's
+ * {@code /bind}. The adapter (built on {@code @intrigsoft/dioschub-mcp-server})
+ * caches it, mints its own handle-JWT for the hub, and on each tool call presents
+ * the grant back to us on the {@code X-Meridian-Grant} header, which
+ * {@link com.meridian.hr.session.MachineAuthFilter} verifies and scopes.
+ *
+ * Credential-blind end to end AND least-privilege: the hub sees only the handle,
+ * the adapter never holds our signing secret or the user's cookie, and the grant
+ * gives the assistant strictly the scope we choose. Requires a signed-in session.
  */
 @RestController
 @RequestMapping("/api/diosc")
@@ -49,14 +52,24 @@ public class DioscBindController {
             .connectTimeout(Duration.ofSeconds(5))
             .build();
 
+    /**
+     * The assistant's scope ceiling. Full read+write today so the demo keeps its
+     * behaviour; tighten this (e.g. "read", or per-domain scopes) to hand the AI
+     * strictly less authority than the human — enforced server-side in AuthInterceptor.
+     */
+    private static final String ASSISTANT_SCOPE = "read write";
+
     private final DioscProperties props;
     private final SessionContext session;
     private final ObjectMapper mapper;
+    private final AssistantGrant grants;
 
-    public DioscBindController(DioscProperties props, SessionContext session, ObjectMapper mapper) {
+    public DioscBindController(DioscProperties props, SessionContext session, ObjectMapper mapper,
+                               AssistantGrant grants) {
         this.props = props;
         this.session = session;
         this.mapper = mapper;
+        this.grants = grants;
     }
 
     @PostMapping("/bind")
@@ -76,15 +89,22 @@ public class DioscBindController {
             return ResponseEntity.status(401).body(Map.of("error", "sign in before binding the assistant"));
         }
 
-        // The artifact names WHICH session to act as; the adapter turns it into a JWT.
         Map<String, Object> identity = new LinkedHashMap<>();
         identity.put("userId", u.id);
         identity.put("username", (u.first + " " + u.last).trim());
         identity.put("role", Map.of("id", u.accessRole.key, "name", u.accessRole.key));
-        String artifact = "session:" + device;
+
+        // Mint a scoped, short-lived, audience-bound GRANT — not the raw device
+        // cookie. The adapter presents this on the machine-auth path; it can neither
+        // read nor forge it (Meridian holds the signing secret alone). This is the
+        // credential-blind delegation: the assistant acts as the user with strictly
+        // less authority (scope) and a token that can't be replayed as a browser session.
+        String grant = grants.mint(u.id, device, ASSISTANT_SCOPE,
+                Duration.ofMinutes(props.getGrantTtlMinutes()));
+        String artifact = "grant:" + grant;
 
         // The framework's /bind contract: connectionId (the hub wsId) + the opaque
-        // `artifacts` (here the session:<device> string) + optional identity.
+        // `artifacts` (here the grant token) + optional identity.
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("connectionId", wsId);
         payload.put("identity", identity);

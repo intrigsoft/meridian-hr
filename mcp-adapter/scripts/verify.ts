@@ -12,6 +12,11 @@ import { FrontDoor } from "../src/engine.js";
 import type { Row } from "../src/engine.js";
 import { config } from "../src/config.js";
 
+// This harness drives the engine directly via the DEV persona path (passwordless
+// login as each fixture user). That path is fail-closed in production, so enable it
+// explicitly here — this is a local/dev verification script, never the deployed adapter.
+process.env.MERIDIAN_ALLOW_PERSONA = "true";
+
 const list = config.readTools.find((t) => t.name === "list_pending_approvals")!;
 const approve = config.writeTools.find((t) => t.name === "approve_leave")!;
 const timeList = config.readTools.find((t) => t.name === "list_time_approvals")!;

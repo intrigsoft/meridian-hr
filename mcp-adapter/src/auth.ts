@@ -1,35 +1,37 @@
 /**
  * BYOA artifact grammar — the credential-blind seam between DioscHub and Meridian.
  *
- * The adapter is built on `@intrigsoft/dioschub-mcp-server`, which owns the
- * OAuth-style token exchange: the hub presents the framework's handle-JWT on
- * every tool call, the framework resolves the cached Meridian artifact, and hands
- * it to the tool handler as `ctx.auth` (a raw string). This module only parses
- * that string into the artifact grammar the engine acts on. Meridian has no
- * machine API, so the artifact isn't a bearer token an API validates — it names
- * *which session to act as*.
+ * The adapter is a BLIND COURIER: it holds the artifact the app bound, replays it
+ * to Meridian, and never reads or forges it. The framework hands it as `ctx.auth`.
  *
- * Two artifact shapes, one per real deployment mode:
- *   - `session:<meridian_device>` — PASS-THROUGH. The forwarded value is the visitor's
- *     own signed-in device cookie; the adapter acts as them with zero credentials of its
- *     own. This is the production path (RBAC + identity ride with the cookie).
- *   - `persona:<userId>`         — DEV EXCHANGE. Meridian's login is passwordless, so the
- *     adapter mints a fresh signed-in session via POST /login. Demo/local convenience.
+ * Two artifact shapes:
+ *   - `grant:<jwt>`   — PRODUCTION. A scoped, short-lived, audience-bound delegation
+ *     token Meridian minted and signs (see the app's AssistantGrant). The adapter
+ *     presents it on the `X-Meridian-Grant` header; Meridian verifies + scopes it.
+ *     The adapter cannot read or forge it — no signing secret ever reaches here.
+ *   - `persona:<userId>` — DEV/TEST ONLY. Passwordless login as an arbitrary user.
+ *     This is an impersonation primitive, so it is FAIL-CLOSED: disabled unless
+ *     MERIDIAN_ALLOW_PERSONA=true (never set in a deployed adapter). A bare value
+ *     (no scheme) is treated as a persona for convenience in local drives.
+ *
+ * The old `session:<device>` shape (forwarding the raw device cookie) is GONE — it
+ * handed the assistant an unscoped, long-lived copy of the user's browser session.
  *
  * The artifact is a credential. It is never logged, never returned in a tool result.
  */
 
 export type Artifact =
-  | { mode: "session"; value: string }
+  | { mode: "grant"; value: string }
   | { mode: "persona"; value: string };
 
-/** Parse the artifact grammar. A bare value (no `scheme:` prefix) is treated as a persona,
- *  so `persona:sarah.chen` and a bare `sarah.chen` both still work. */
+/** Parse the artifact grammar. `grant:` → grant; `persona:`/bare → persona. */
 export function parseArtifact(raw: string): Artifact {
   const i = raw.indexOf(":");
   const scheme = i > 0 ? raw.slice(0, i) : "";
   const value = i > 0 ? raw.slice(i + 1) : raw;
-  if (scheme === "session") return { mode: "session", value: value.trim() };
+  if (scheme === "grant") return { mode: "grant", value: value.trim() };
   if (scheme === "persona") return { mode: "persona", value: value.trim() };
+  // Bare value → persona (dev convenience). Anything else (e.g. a legacy
+  // `session:` artifact) also lands here and will fail the persona login cleanly.
   return { mode: "persona", value: raw.trim() };
 }

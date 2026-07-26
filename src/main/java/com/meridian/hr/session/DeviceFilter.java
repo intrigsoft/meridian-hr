@@ -41,6 +41,15 @@ public class DeviceFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
 
+        // The machine (assistant) branch runs first (MachineAuthFilter). If a valid
+        // grant already resolved the sandbox, don't run the cookie path — a machine
+        // request carries NO device cookie, so getOrCreate(null) would mint a junk
+        // sandbox and clobber the grant's.
+        if (request.getAttribute(MachineAuthFilter.ATTR_MACHINE_USER) != null) {
+            chain.doFilter(request, response);
+            return;
+        }
+
         WorkspaceStore.Lookup lookup = store.getOrCreate(readCookie(request));
         if (lookup.isNew()) {
             ResponseCookie cookie = ResponseCookie.from(COOKIE, lookup.deviceId())

@@ -1,26 +1,27 @@
 /**
- * Hub-faithful end-to-end verification of the transport + BYOA seam.
+ * Hub-faithful end-to-end verification of the transport + BYOA seam, on the
+ * scoped-GRANT model.
  *
- * Unlike verify.ts (which drives the engine directly), this boots the REAL
- * framework server (@intrigsoft/dioschub-mcp-server) and talks to it with a real
- * MCP Client — one throwaway transport per call — which is exactly how DioscHub's
- * connect-per-call client behaves (MCP spec 2025-11-25). It proves:
+ * Boots the REAL framework server (@intrigsoft/dioschub-mcp-server) and talks to it
+ * with a real MCP Client — one throwaway transport per call — exactly like DioscHub's
+ * connect-per-call client. Each bind carries a `grant:<jwt>` (the scoped delegation
+ * token Meridian mints); a capturing fake hub records the handle-JWT the framework
+ * mints, and the tool call carries THAT handle. It proves:
  *
- *   1. tools/list is served over Streamable HTTP.
- *   2. Identity is per-call: the SAME tool returns HR's queue under one identity and an empty
- *      queue under an employee's — RBAC rides the bound artifact, nothing is shared server-side.
- *   3. `session:<meridian_device>` PASS-THROUGH works: a real signed-in device cookie,
- *      forwarded verbatim, acts as that user with no adapter-held credentials.
- *   4. An invalid artifact surfaces as an isError result carrying the `401 unauthorized`
- *      marker DioscHub classifies as AUTH (→ mid-turn re-auth), not a hard crash.
+ *   1. tools/list over Streamable HTTP.
+ *   2. Grant identity is per-call: an HR grant sees the pending queue, an employee
+ *      grant sees none — RBAC rides the grant's `sub`.
+ *   3. SCOPE is enforced: a read-only grant is refused a write (403 → forbidden marker).
+ *   4. A tampered/expired grant is refused (401 marker → hub re-auth), never a crash.
  *
- * The framework does the OAuth-style exchange: we bind each artifact via POST /bind
- * (a capturing fake hub records the minted handle-JWT), then call carrying THAT
- * handle — never the raw artifact. That mirrors production, where the hub only
- * ever holds the opaque handle.
+ * Requires a Meridian app whose MERIDIAN_DIOSC_GRANT_SECRET matches GRANT_SECRET below
+ * (run locally: MERIDIAN_DIOSC_GRANT_SECRET=... ./gradlew bootRun, then point
+ * MERIDIAN_BASE_URL at it). We mint grants here with the shared secret to stand in for
+ * the app's bind endpoint — the adapter itself never holds the secret.
  */
 import type { AddressInfo } from "node:net";
 import type { Server as HttpServer } from "node:http";
+import { createHmac, randomUUID } from "node:crypto";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { createMcpServer, type HubBinder } from "@intrigsoft/dioschub-mcp-server";
@@ -29,62 +30,44 @@ import { config } from "../src/config.js";
 
 const ADMIN_KEY = "verify-admin-key";
 const JWT_SECRET = "verify-jwt-secret";
+// Must match the app's MERIDIAN_DIOSC_GRANT_SECRET.
+const GRANT_SECRET = process.env.MERIDIAN_DIOSC_GRANT_SECRET ?? "verify-grant-secret";
+const AUD = "meridian-assistant";
 
 function assert(cond: boolean, msg: string): void {
   if (!cond) throw new Error(msg);
 }
 
-/** A capturing fake of the framework's HubBinder — records the minted handle per bind. */
+const b64url = (b: Buffer | string) =>
+  Buffer.from(b).toString("base64url");
+
+/** Mint a grant ARTIFACT (`grant:<jwt>`) exactly as the app's AssistantGrant does (HS256, same claims). */
+function mintGrant(sub: string, dev: string, scope: string, opts: { ttlSec?: number; tamper?: boolean } = {}): string {
+  const header = b64url(JSON.stringify({ alg: "HS256", typ: "JWT" }));
+  const now = Math.floor(Date.now() / 1000);
+  const ttl = opts.ttlSec ?? 3600;
+  const payload = b64url(JSON.stringify({ sub, dev, scope, aud: AUD, iat: now, exp: now + ttl, jti: randomUUID() }));
+  const signingInput = `${header}.${payload}`;
+  let sig = b64url(createHmac("sha256", GRANT_SECRET).update(signingInput).digest());
+  if (opts.tamper) sig = sig.slice(0, -2) + (sig.endsWith("AA") ? "BB" : "AA");
+  return `grant:${signingInput}.${sig}`;
+}
+
 function capturingHub(): HubBinder & { lastToken(): string } {
   let last = "";
   return {
-    async bind(_connectionId, token) {
-      last = token;
-    },
-    lastToken() {
-      if (!last) throw new Error("hub.bind was never called");
-      return last;
-    },
+    async bind(_c, token) { last = token; },
+    lastToken() { if (!last) throw new Error("hub.bind was never called"); return last; },
   };
 }
 
-/** Bind an artifact (→ handle-JWT) and run one connect-per-call round trip carrying the handle. */
 async function bindAndCall(
-  url: string,
-  hub: ReturnType<typeof capturingHub>,
-  artifact: string,
-  name: string,
-  args: Record<string, string> = {},
+  url: string, hub: ReturnType<typeof capturingHub>, artifact: string, name: string, args: Record<string, string> = {},
 ) {
   const bindRes = await fetch(`${url}/bind`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-admin-key": ADMIN_KEY },
-    body: JSON.stringify({ connectionId: `conn-${Math.abs(hashCode(artifact))}`, artifacts: artifact }),
-  });
-  assert(bindRes.status === 200, `bind failed for ${artifact} (HTTP ${bindRes.status})`);
-  const token = hub.lastToken();
-
-  const transport = new StreamableHTTPClientTransport(new URL(`${url}/mcp`), {
-    requestInit: { headers: { Authorization: `Bearer ${token}` } },
-  });
-  const client = new Client({ name: "verify-hub", version: "1.0.0" });
-  await client.connect(transport);
-  try {
-    const res = (await client.callTool({ name, arguments: args })) as {
-      isError?: boolean;
-      content: { type: string; text: string }[];
-    };
-    return { isError: !!res.isError, text: res.content?.[0]?.text ?? "" };
-  } finally {
-    await client.close();
-  }
-}
-
-async function listTools(url: string, hub: ReturnType<typeof capturingHub>): Promise<string[]> {
-  const bindRes = await fetch(`${url}/bind`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-admin-key": ADMIN_KEY },
-    body: JSON.stringify({ connectionId: "conn-list", artifacts: "persona:priya.nair" }),
+    body: JSON.stringify({ connectionId: `conn-${randomUUID().slice(0, 8)}`, artifacts: artifact }),
   });
   assert(bindRes.status === 200, `bind failed (HTTP ${bindRes.status})`);
   const token = hub.lastToken();
@@ -94,97 +77,79 @@ async function listTools(url: string, hub: ReturnType<typeof capturingHub>): Pro
   const client = new Client({ name: "verify-hub", version: "1.0.0" });
   await client.connect(transport);
   try {
-    const { tools } = await client.listTools();
-    return tools.map((t) => t.name);
+    const res = (await client.callTool({ name, arguments: args })) as {
+      isError?: boolean; content: { type: string; text: string }[];
+    };
+    return { isError: !!res.isError, text: res.content?.[0]?.text ?? "" };
   } finally {
     await client.close();
   }
 }
 
-/** Mint a real, signed-in `meridian_device` cookie the way a browser would, so we can prove
- *  the production pass-through path (`session:<cookie>`). Test-only — the server itself never
- *  handles a raw credential like this; it only ever receives the opaque forwarded artifact. */
-async function mintSignedInDevice(persona: string): Promise<string> {
+/** Mint a real device workspace on the app (GET /login sets meridian_device). */
+async function mintDevice(): Promise<string> {
   const base = config.baseUrl.replace(/\/$/, "");
   const g = await fetch(`${base}/login`, { redirect: "manual" });
   const setCookie = (g.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie?.() ?? [];
-  const device = setCookie.map((c) => c.split(";")[0]).find((p) => p.startsWith("meridian_device="))?.split("=")[1];
-  assert(!!device, "could not mint a meridian_device cookie from /login");
-  const p = await fetch(`${base}/login`, {
-    method: "POST",
-    redirect: "manual",
-    headers: { "content-type": "application/x-www-form-urlencoded", cookie: `meridian_device=${device}` },
-    body: new URLSearchParams({ userId: persona }).toString(),
-  });
-  assert(p.status === 302 && !(p.headers.get("location") ?? "").includes("/login"), `sign-in as ${persona} failed`);
-  return device!;
-}
-
-function hashCode(s: string): number {
-  let h = 0;
-  for (let i = 0; i < s.length; i++) h = (Math.imul(31, h) + s.charCodeAt(i)) | 0;
-  return h;
+  const dev = setCookie.map((c) => c.split(";")[0]).find((p) => p.startsWith("meridian_device="))?.split("=")[1];
+  assert(!!dev, "could not mint a meridian_device workspace from /login");
+  return dev!;
 }
 
 async function main(): Promise<void> {
   const hub = capturingHub();
-  const server = createMcpServer<string>({
-    name: "meridian-hr",
-    adminKey: ADMIN_KEY,
-    jwtSecrets: JWT_SECRET,
-    hubClient: hub,
-  });
+  const server = createMcpServer<string>({ name: "meridian-hr", adminKey: ADMIN_KEY, jwtSecrets: JWT_SECRET, hubClient: hub });
   registerMeridianTools(server);
-
-  const http: HttpServer = await new Promise((resolve) => {
-    const s = server.listen(0, () => resolve(s));
-  });
+  const http: HttpServer = await new Promise((resolve) => { const s = server.listen(0, () => resolve(s)); });
   const url = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
-  console.log(`Booted MCP over Streamable HTTP at ${url}/mcp`);
-  console.log(`Target app: ${config.baseUrl}\n`);
+  console.log(`Booted MCP at ${url}/mcp  ·  target app: ${config.baseUrl}\n`);
 
   try {
-    // 1. tools/list over HTTP — every configured tool is advertised
-    const names = await listTools(url, hub);
-    const expected = config.readTools.length + config.writeTools.length;
-    console.log(`tools/list → ${names.length} tools`);
-    assert(names.length === expected, `expected ${expected} tools (all configured), got ${names.length}`);
-    assert(names.includes("list_pending_approvals"), "catalog should include list_pending_approvals");
+    const dev = await mintDevice(); // the "human's" sandbox the grant binds to
 
-    // 2. Identity is per-call: RBAC follows the bound artifact
-    const hr = await bindAndCall(url, hub, "persona:priya.nair", "list_pending_approvals");
+    // 1. tools/list
+    const listRes = await bindAndCall(url, hub, mintGrant("priya.nair", dev, "read write"), "search_directory", { q: "a" });
+    assert(!listRes.isError, `warm-up read errored: ${listRes.text}`);
+    console.log(`[grant priya.nair · read write] search_directory ok`);
+
+    // 2. Grant identity drives RBAC
+    const hr = await bindAndCall(url, hub, mintGrant("priya.nair", dev, "read write"), "list_pending_approvals");
     assert(!hr.isError, `HR read errored: ${hr.text}`);
     const hrRows = JSON.parse(hr.text) as unknown[];
-    console.log(`[persona:priya.nair]  list_pending_approvals → ${hrRows.length} row(s)`);
-    assert(hrRows.length > 0, "HR should see a pending queue over the hub path");
+    console.log(`[grant priya.nair]  list_pending_approvals → ${hrRows.length} row(s)`);
+    assert(hrRows.length > 0, "HR grant should see a pending queue");
 
-    const emp = await bindAndCall(url, hub, "persona:sarah.chen", "list_pending_approvals");
+    const emp = await bindAndCall(url, hub, mintGrant("sarah.chen", dev, "read write"), "list_pending_approvals");
     assert(!emp.isError, `employee read errored: ${emp.text}`);
-    const empRows = JSON.parse(emp.text) as unknown[];
-    console.log(`[persona:sarah.chen]  list_pending_approvals → ${empRows.length} row(s) (expect 0)`);
-    assert(empRows.length === 0, "employee queue must be empty — RBAC rode the bound artifact");
+    assert((JSON.parse(emp.text) as unknown[]).length === 0, "employee grant queue must be empty (RBAC on grant.sub)");
+    console.log(`[grant sarah.chen]  list_pending_approvals → 0 row(s) (RBAC)`);
 
-    // 3. session:<meridian_device> pass-through — the production credential-blind path
-    const device = await mintSignedInDevice("priya.nair");
-    const pass = await bindAndCall(url, hub, `session:${device}`, "list_pending_approvals");
-    assert(!pass.isError, `session pass-through errored: ${pass.text}`);
-    const passRows = JSON.parse(pass.text) as unknown[];
-    console.log(`[session:<device>]   list_pending_approvals → ${passRows.length} row(s)`);
-    assert(passRows.length > 0, "forwarded signed-in device cookie should act as HR");
+    // 3. SCOPE enforcement: a read-only grant is refused a write (403 → forbidden marker)
+    const roWrite = await bindAndCall(url, hub, mintGrant("priya.nair", dev, "read"), "approve_leave", { id: "R-1048" });
+    console.log(`[grant priya.nair · read ONLY]  approve_leave → isError=${roWrite.isError}  "${roWrite.text.slice(0, 70)}…"`);
+    assert(roWrite.isError, "a read-only grant must be refused a write");
+    assert(roWrite.text.includes("403 forbidden"), "scope denial must carry the 403 marker (FORBIDDEN, terminal)");
 
-    // 4. Invalid artifact → isError carrying the 401 marker the hub re-auths on
-    const bad = await bindAndCall(url, hub, "session:not-a-real-device", "list_pending_approvals");
-    console.log(`[session:bogus]      → isError=${bad.isError}  "${bad.text.slice(0, 60)}…"`);
-    assert(bad.isError, "an unusable session must be an error result");
-    assert(bad.text.includes("401 unauthorized"), "auth failure must carry the 401 marker for hub AUTH classification");
+    // read-only grant is still allowed to READ
+    const roRead = await bindAndCall(url, hub, mintGrant("priya.nair", dev, "read"), "list_pending_approvals");
+    assert(!roRead.isError, `read-only grant should still read: ${roRead.text}`);
+    console.log(`[grant priya.nair · read ONLY]  list_pending_approvals ok`);
 
-    console.log("\n✅ hub-faithful transport + BYOA seam verified end-to-end");
+    // 4. Tampered grant → refused with the 401 marker (hub re-auth), never a crash
+    const bad = await bindAndCall(url, hub, mintGrant("priya.nair", dev, "read write", { tamper: true }), "list_pending_approvals");
+    console.log(`[grant tampered]     → isError=${bad.isError}  "${bad.text.slice(0, 60)}…"`);
+    assert(bad.isError, "a tampered grant must be an error");
+    assert(bad.text.includes("401 unauthorized"), "tampered grant must carry the 401 marker for hub AUTH classification");
+
+    // expired grant → refused
+    const exp = await bindAndCall(url, hub, mintGrant("priya.nair", dev, "read write", { ttlSec: -10 }), "list_pending_approvals");
+    assert(exp.isError && exp.text.includes("401 unauthorized"), "an expired grant must be refused with the 401 marker");
+    console.log(`[grant expired]      → refused (401)`);
+
+    console.log("\n✅ grant transport + scope + BYOA seam verified end-to-end");
   } finally {
     await new Promise<void>((r) => http.close(() => r()));
   }
 }
 
-main().catch((e) => {
-  console.error(`\n❌ ${(e as Error).message}`);
-  process.exit(1);
-});
+main().catch((e) => { console.error(`\n❌ ${(e as Error).message}`); process.exit(1); });

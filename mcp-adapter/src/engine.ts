@@ -74,11 +74,20 @@ export class FrontDoor {
    * persona path exists for local/demo drives where there's no browser session to capture.
    */
   async authenticate(artifact: Artifact): Promise<void> {
-    if (artifact.mode === "session") {
-      if (!artifact.value) throw new AuthError("empty session artifact");
-      this.session.seedCookie(Session.DEVICE_COOKIE, artifact.value);
-      this.persona = `session:${artifact.value.slice(0, 6)}…`;
+    if (artifact.mode === "grant") {
+      // PRODUCTION: present the scoped grant on the machine-auth header. The adapter
+      // holds no cookie and no signing secret — Meridian verifies + scopes the grant.
+      if (!artifact.value) throw new AuthError("empty grant artifact");
+      this.session.seedHeader(Session.GRANT_HEADER, artifact.value);
+      this.persona = "grant";
       return;
+    }
+
+    // DEV/TEST ONLY: passwordless persona login. Fail-closed — this impersonation
+    // primitive is refused unless explicitly enabled, so a stray hub config can
+    // never turn the deployed adapter into "act as anyone".
+    if (process.env.MERIDIAN_ALLOW_PERSONA !== "true") {
+      throw new AuthError("persona login disabled; a grant artifact is required");
     }
     await this.session.get("/login"); // DeviceFilter mints meridian_device here
     const r = await this.session.post("/login", { userId: artifact.value });
@@ -99,6 +108,7 @@ export class FrontDoor {
     const res = await this.session.get(path);
     const { status, body } = res;
     if (isLoginRedirect(res)) throw new AuthError(`${tool.name}: session not signed in (bounced to /login)`);
+    if (status === 403) throw new ForbiddenError(`${tool.name}: assistant scope does not permit this read`);
     if (status !== 200) throw new ToolError(`${tool.name}: GET ${path} → HTTP ${status}`);
 
     const $ = cheerio.load(body);
@@ -160,6 +170,7 @@ export class FrontDoor {
     const r = await this.session.post(path, form);
     // A successful write 302s back to its list; a lost session 302s to /login. Split them.
     if (isLoginRedirect(r)) throw new AuthError(`${tool.name}: session not signed in (bounced to /login)`);
+    if (r.status === 403) throw new ForbiddenError(`${tool.name}: assistant scope does not permit this write`);
     if (r.status !== 302 && r.status !== 200) {
       throw new ToolError(`${tool.name}: POST ${path} → HTTP ${r.status}`);
     }

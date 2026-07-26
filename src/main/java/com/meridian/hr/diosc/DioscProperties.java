@@ -23,8 +23,16 @@ public class DioscProperties {
     private String bindEndpoint = "/api/diosc/bind";
     /** Base URL of the MCP adapter — the token broker the bind endpoint hands sessions to. */
     private String mcpUrl = "";
-    /** Shared secret authenticating the app to the adapter's /auth/bind. Never rendered. */
+    /** Shared secret authenticating the app to the adapter's /bind. Never rendered. */
     private String bindSecret = "";
+    /**
+     * HMAC secret that signs the assistant grant (the scoped delegation token the
+     * adapter presents on the machine-auth path). Meridian ALONE holds this — it
+     * mints and verifies; the adapter and hub never see it. Never rendered.
+     */
+    private String grantSecret = "";
+    /** Lifetime of a minted assistant grant, in minutes. Refreshed on each re-bind. */
+    private int grantTtlMinutes = 480;
 
     /** True once the assistant is configured enough to mount the real kit. */
     public boolean isConfigured() {
@@ -77,5 +85,21 @@ public class DioscProperties {
 
     public void setBindSecret(String bindSecret) {
         this.bindSecret = bindSecret;
+    }
+
+    public String getGrantSecret() {
+        return grantSecret;
+    }
+
+    public void setGrantSecret(String grantSecret) {
+        this.grantSecret = grantSecret;
+    }
+
+    public int getGrantTtlMinutes() {
+        return grantTtlMinutes;
+    }
+
+    public void setGrantTtlMinutes(int grantTtlMinutes) {
+        this.grantTtlMinutes = grantTtlMinutes;
     }
 }

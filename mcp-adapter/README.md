@@ -27,13 +27,18 @@ tool call the adapter then:
 
 1. **Session** — resolves the caller's identity from the exchanged artifact,
    with no shared/singleton session, so two users never cross wires. Two artifact shapes:
-   - `session:<meridian_device>` — **pass-through** (production): the forwarded value is the
-     visitor's own signed-in device cookie; the adapter acts as them holding **no credentials
-     of its own**. The cookie is never serialized into a result, so the model never sees it.
-   - `persona:<userId>` — **dev exchange**: Meridian's login is passwordless, so the adapter
-     mints a signed-in session via `POST /login`. Local/demo convenience only.
-   An invalid/expired artifact makes Meridian bounce to `/login`; the adapter returns a
-   `401 unauthorized` error the hub classifies as **AUTH** → a mid-turn re-auth prompt.
+   - `grant:<jwt>` — **production**: a **scoped, short-lived, audience-bound delegation
+     token the Meridian app mints and signs** (see the app's `AssistantGrant`). The adapter
+     presents it on the `X-Meridian-Grant` header; Meridian verifies + scopes it. The adapter
+     is a **blind courier** — it holds no signing secret and can neither read nor forge the
+     grant, and it never handles the user's raw session cookie. The grant can't be replayed as
+     a browser cookie (audience-bound) and expires (default 8h, refreshed on re-bind).
+   - `persona:<userId>` — **dev/test ONLY**: passwordless login as a user. This is an
+     impersonation primitive, so it is **fail-closed** — refused unless `MERIDIAN_ALLOW_PERSONA=true`
+     (never set in a deployed adapter). The old raw-cookie `session:<device>` shape is **gone**.
+   An invalid/expired grant makes Meridian bounce to `/login`; the adapter returns a
+   `401 unauthorized` error the hub classifies as **AUTH** → a mid-turn re-auth prompt. A
+   `403` (scope denied) becomes a terminal **FORBIDDEN** — the hub does not re-auth it.
 2. **Read** — GETs the page, scopes to the relevant region by a stable anchor, and
    **sanitizes it to visible text** (`summary`, fuzzy — survives a re-skin). The exact
    record **`id`** is lifted separately from an attribute (the write handle).

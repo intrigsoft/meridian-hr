@@ -15,16 +15,24 @@ export interface HttpResult {
 export class Session {
   /** Meridian's session cookie (see DeviceFilter.COOKIE). */
   static readonly DEVICE_COOKIE = "meridian_device";
+  /** The machine-auth header carrying the scoped grant (see MachineAuthFilter.HEADER). */
+  static readonly GRANT_HEADER = "X-Meridian-Grant";
 
   private cookies = new Map<string, string>();
+  private headers = new Map<string, string>();
 
   constructor(readonly baseUrl: string) {}
 
-  /** Seed a cookie directly — used to forward a real, already-authenticated legacy
-   *  session (BYOA pass-through) instead of logging in. Credential-blind: the value
-   *  lives only in the jar and is never serialized into a tool result. */
+  /** Seed a cookie directly — used by the dev persona path after a passwordless login.
+   *  Credential-blind: the value lives only in the jar, never serialized into a result. */
   seedCookie(name: string, value: string): void {
     this.cookies.set(name, value);
+  }
+
+  /** Seed a header sent on every request — used to carry the assistant GRANT on the
+   *  machine-auth path (production). The value is never serialized into a result. */
+  seedHeader(name: string, value: string): void {
+    this.headers.set(name, value);
   }
 
   private cookieHeader(): string {
@@ -45,6 +53,7 @@ export class Session {
 
   async request(method: string, path: string, form?: Record<string, string>): Promise<HttpResult> {
     const headers: Record<string, string> = {};
+    for (const [k, v] of this.headers) headers[k] = v;
     const cookie = this.cookieHeader();
     if (cookie) headers["cookie"] = cookie;
     let body: string | undefined;

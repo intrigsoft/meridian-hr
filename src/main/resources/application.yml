@@ -31,6 +31,10 @@ meridian:
     # MCP_BIND_SECRET). The hub admin key now lives on the adapter, not here.
     mcp-url: ${MERIDIAN_DIOSC_MCP_URL:}
     bind-secret: ${MERIDIAN_DIOSC_BIND_SECRET:}
+    # HMAC secret signing the assistant grant (the scoped delegation token). Held
+    # by Meridian ALONE — it mints and verifies; the adapter/hub never see it.
+    grant-secret: ${MERIDIAN_DIOSC_GRANT_SECRET:}
+    grant-ttl-minutes: ${MERIDIAN_DIOSC_GRANT_TTL_MINUTES:480}
 
 logging:
   level:
