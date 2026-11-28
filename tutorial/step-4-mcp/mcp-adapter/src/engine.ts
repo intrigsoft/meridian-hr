@@ -46,6 +46,8 @@ function fill(tpl: string, args: Record<string, string>, encode = false): string
   });
 }
 
+const squash = (t: string) => t.replace(/\s+/g, " ").trim();
+
 /** Meridian's AuthInterceptor 302-redirects any not-signed-in request to /login. That is
  *  the app's own "your session is invalid" signal — the 401 seam for the whole adapter. */
 function isLoginRedirect(res: { status: number; location: string | null }): boolean {
@@ -118,8 +120,14 @@ export class FrontDoor {
       const row: Row = { summary: textOf(node) };
       for (const [key, f] of Object.entries(tool.fields.handle ?? {})) {
         const el = f.selector ? $a.find(f.selector).first() : $a;
-        if (f.text) {
-          row[key] = el.text().replace(/\s+/g, " ").trim();
+        if (f.label !== undefined) {
+          const scope = f.selector ? el : $a;
+          const lab = scope.find("*").filter((_, n) => $(n).children().length === 0 && squash($(n).text()) === f.label).first();
+          const text = squash(lab.next().text());
+          row[key] = f.extract ? (text.match(new RegExp(f.extract))?.[1] ?? "") : text;
+        } else if (f.text) {
+          const text = squash(el.text());
+          row[key] = f.extract ? (text.match(new RegExp(f.extract))?.[1] ?? "") : text;
         } else {
           const raw = el.attr(f.attr ?? "") ?? "";
           row[key] = f.extract ? (raw.match(new RegExp(f.extract))?.[1] ?? "") : raw.trim();
@@ -129,6 +137,21 @@ export class FrontDoor {
     });
     // Get-by-id reads over a list page: keep only the rows whose handle equals the call's args.
     return tool.match ? rows.filter((row) => tool.match!.every((k) => row[k] === args[k])) : rows;
+  }
+
+  /**
+   * A `single` read: one record for the entity the args name. Holds the args the tool declares,
+   * then the handle fields, then the summary. Throws a ToolError when the page has no such record.
+   */
+  async readRecord(tool: ReadTool, args: Record<string, string> = {}): Promise<Record<string, unknown>> {
+    const rows = await this.read(tool, args);
+    const key = Object.fromEntries(Object.keys(tool.args ?? {}).filter((k) => k in args).map((k) => [k, args[k]]));
+    if (tool.rowsAs) return { ...key, [tool.rowsAs]: rows };
+    if (rows.length === 0) {
+      throw new ToolError(`${tool.name}: not found: no record for ${JSON.stringify(key)} (or the caller may not see it)`);
+    }
+    const { summary, ...fields } = rows[0];
+    return { ...key, ...fields, summary };
   }
 
   async write(tool: WriteTool, args: Record<string, string>): Promise<{ ok: boolean; id: string; created?: string }> {

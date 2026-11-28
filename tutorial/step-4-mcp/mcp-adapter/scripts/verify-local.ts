@@ -12,8 +12,8 @@
  *   3. POST /test-users (with a ticket the hub vouches for) lists the test users, no credentials.
  *   4. POST /test-bind runs `login` against Meridian; the hub receives a test handle and the
  *      identity Meridian reports. A read and a write then run as that user with the handle:
- *      the companion read shows the leave request, approve_leave takes, the companion shows it
- *      decided.
+ *      the companion read answers one leave record with named fields (status, type, dates, …),
+ *      approve_leave takes, and the record's status turns 'Approved'. An unknown id is an error.
  *   5. A read-only test user can read, and is refused a write before it runs.
  *   6. A real-user bind (POST /bind, the host app's call) works the same way, and a session
  *      Meridian does not know answers HTTP 401 (the hub's re-bind signal).
@@ -170,17 +170,34 @@ async function main(): Promise<void> {
     assert(rows.length > 0, "HR should see pending leave");
     const id = rows[0].id;
 
+    // The companion read answers one record (the hub's approval gate diffs it), with named fields.
     const before = await call(mcpUrl, hrBind.token, "get_leave_request", { id });
-    assert(!before.isError && before.text.includes(id), `companion read failed: ${before.text}`);
-    console.log(`[test user priya.nair] get_leave_request(${id}) → ${JSON.parse(before.text)[0].summary.slice(0, 90)}…`);
+    assert(!before.isError, `companion read failed: ${before.text}`);
+    const rec = JSON.parse(before.text) as Record<string, string>;
+    console.log(`[test user priya.nair] get_leave_request(${id}) → ${JSON.stringify({ ...rec, summary: rec.summary?.slice(0, 40) + "…" })}`);
+    assert(!Array.isArray(rec) && typeof rec === "object", "a companion read must answer one object, not a list");
+    assert(rec.id === id, `record id should be ${id}, got ${rec.id}`);
+    for (const k of ["status", "type", "startDate", "endDate", "days", "requester", "approver", "coverage", "summary"]) {
+      assert(typeof rec[k] === "string" && rec[k].length > 0, `get_leave_request: field '${k}' should be set`);
+    }
+    assert(/^(Pending|Escalated)$/.test(rec.status), `status should be pending or escalated before, got '${rec.status}'`);
+    assert(before.structured?.status === rec.status, "the record should also be the structuredContent");
 
     const write = await call(mcpUrl, hrBind.token, "approve_leave", { id });
     assert(!write.isError, `write as test user failed: ${write.text}`);
     console.log(`[test user priya.nair] approve_leave(${id}) → ${write.text}`);
-    const after = await call(mcpUrl, hrBind.token, "get_leave_request", { id });
-    const afterSummary = JSON.parse(after.text)[0].summary as string;
-    console.log(`[test user priya.nair] get_leave_request(${id}) → ${afterSummary.slice(0, 90)}…`);
-    assert(/Approved/i.test(afterSummary), "the request should now read as approved");
+    const after = JSON.parse((await call(mcpUrl, hrBind.token, "get_leave_request", { id })).text) as Record<string, string>;
+    console.log(`[test user priya.nair] get_leave_request(${id}) → status '${rec.status}' → '${after.status}'`);
+    assert(after.status === "Approved", `status should now be 'Approved', got '${after.status}'`);
+
+    const missing = await call(mcpUrl, hrBind.token, "get_leave_request", { id: "R-0000" });
+    console.log(`[test user priya.nair] get_leave_request(R-0000) → isError=${missing.isError} ${missing.text}`);
+    assert(missing.isError && /not found/.test(missing.text), "an unknown record should be an error result, not an empty list");
+
+    // Every companion read is a single-record read.
+    for (const c of new Set(Object.values(COMPANIONS).map((x) => x.via))) {
+      assert(config.readTools.find((t) => t.name === c)?.single, `companion ${c} should be a single-record read`);
+    }
 
     const blank = await call(mcpUrl, hrBind.token, "get_leave_request", { id: "  " });
     assert(blank.isError, "a blank required arg should be refused");

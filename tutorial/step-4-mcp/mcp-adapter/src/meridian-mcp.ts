@@ -110,7 +110,8 @@ export function createMeridianMcp(cfg: MeridianMcpConfig): DioscMcpServer<Meridi
       description: t.description,
       input: inputOf(t.args),
       annotations: { readOnlyHint: true },
-      handler: (args, ctx) => asUser(ctx, (door) => door.read(t, present(args))),
+      handler: (args, ctx) =>
+        asUser(ctx, (door) => (t.single ? door.readRecord(t, present(args)) : door.read(t, present(args)))),
     });
   }
 

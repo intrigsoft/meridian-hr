@@ -163,6 +163,12 @@ fetches it by the same id; `src/hints.ts` (`COMPANIONS`) is the source. In the h
 write's companion tool and its record id parameter; the hub passes the write's args, and a read
 ignores args it does not declare.
 
+A companion read answers **one record** (a JSON object, also the `structuredContent`), not a list,
+so the hub can diff it before and after the write: the args that name it, any named fields, and
+the page's `summary` text. A record it cannot find is an error result (`not found`).
+`get_leave_request` has named fields: `id`, `status`, `requester`, `type`, `startDate`, `endDate`,
+`days`, `coverage`, `approver`, `submitted`. `get_onboarding_template` holds its rows as `steps`.
+
 | Companion read | Writes (record id parameter) |
 |----------------|------------------------------|
 | `get_leave_request` | `approve_leave`, `reject_leave`, `request_leave_info`, `undo_leave_decision`, `withdraw_leave_request` (`id`) |
