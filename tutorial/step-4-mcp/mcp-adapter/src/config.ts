@@ -38,6 +38,9 @@ export interface ReadTool {
     handle?: Record<string, FieldExtract>;
     summary: { text: true };
   };
+  /** Get-by-id over a list page: keep only the rows whose handle fields equal the same-named
+   *  args (e.g. `["id"]`). No matching row → an empty list (not visible, or not pending any more). */
+  match?: string[];
   /** Text that means "legitimately empty / not permitted / page loaded but no rows" → return [].
    *  Absence of both rows and any marker means the page shape changed → fail loud. */
   emptyMarkers?: string[];
@@ -80,7 +83,7 @@ export interface AdapterConfig {
 }
 
 export const config: AdapterConfig = {
-  baseUrl: process.env.MERIDIAN_BASE_URL ?? "https://meridian-hr-staging.up.railway.app",
+  baseUrl: process.env.MERIDIAN_URL ?? process.env.MERIDIAN_BASE_URL ?? "https://meridian-hr-staging.up.railway.app",
 
   readTools: [
     // ---- leave ----

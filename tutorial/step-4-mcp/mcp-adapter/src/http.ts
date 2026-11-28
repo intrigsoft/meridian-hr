@@ -18,13 +18,22 @@ export class Session {
 
   private cookies = new Map<string, string>();
 
-  constructor(readonly baseUrl: string) {}
+  /** `signal` aborts every request this session makes (the caller hung up). */
+  constructor(
+    readonly baseUrl: string,
+    private readonly signal?: AbortSignal,
+  ) {}
 
   /** Seed a cookie directly — used to forward a real, already-authenticated legacy
    *  session (BYOA pass-through) instead of logging in. Credential-blind: the value
    *  lives only in the jar and is never serialized into a tool result. */
   seedCookie(name: string, value: string): void {
     this.cookies.set(name, value);
+  }
+
+  /** Read a cookie from the jar (e.g. the device cookie a sign-in minted). */
+  cookie(name: string): string | undefined {
+    return this.cookies.get(name);
   }
 
   private cookieHeader(): string {
@@ -52,7 +61,7 @@ export class Session {
       headers["content-type"] = "application/x-www-form-urlencoded";
       body = new URLSearchParams(form).toString();
     }
-    const res = await fetch(new URL(path, this.baseUrl), { method, headers, body, redirect: "manual" });
+    const res = await fetch(new URL(path, this.baseUrl), { method, headers, body, redirect: "manual", signal: this.signal });
     this.absorb(res);
     return { status: res.status, body: await res.text(), location: res.headers.get("location") };
   }

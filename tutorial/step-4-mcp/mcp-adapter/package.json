@@ -1,26 +1,22 @@
 {
   "name": "meridian-hr-mcp-adapter",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "HTML front-door MCP adapter for the Meridian HR sample \u2014 drives the server-rendered UI as a legacy app with no REST API (DioscHub integration demo).",
+  "description": "HTML front-door MCP adapter for the Meridian HR sample, built on @dioschub/mcp-server: drives the server-rendered UI as a legacy app with no REST API (DioscHub integration demo).",
   "license": "MIT",
-  "bin": {
-    "meridian-hr-mcp": "dist/server.js",
-    "meridian-hr-mcp-http": "dist/http-server.js"
-  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "start": "node dist/http-server.js",
-    "mcp": "node dist/server.js",
-    "mcp:http": "node dist/http-server.js",
+    "start": "node dist/run-live.js",
+    "live": "tsx src/run-live.ts",
     "verify": "tsx scripts/verify.ts",
-    "verify:hub": "tsx scripts/verify-hub.ts"
+    "verify:local": "tsx scripts/verify-local.ts",
+    "fake-hub": "tsx scripts/fake-hub.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.0",
+    "@dioschub/mcp-server": "file:../../../../../dioschub-mcp-server-node-wt-test-users",
     "cheerio": "^1.0.0",
-    "jose": "^5.9.6"
+    "zod": "^4.4.3"
   },
   "devDependencies": {
     "@types/node": "^20.16.0",
