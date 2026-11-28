@@ -1,16 +1,16 @@
 import * as cheerio from "cheerio";
 import { Session } from "./http.js";
 import { textOf } from "./sanitize.js";
-import type { Artifact } from "./auth.js";
+import { signIn } from "./login.js";
 import type { AdapterConfig, ReadTool, WriteTool } from "./config.js";
 
 /** A tool-level failure the server surfaces to the model as an error result. */
 export class ToolError extends Error {}
 
 /**
- * The forwarded session is invalid/expired — Meridian bounced us to /login. The message
- * carries a `401 unauthorized` marker so DioscHub's `classifyMcpError` routes it to AUTH
- * (recoverable → mid-turn re-auth interrupt), not a hard failure.
+ * The bound session is invalid or expired: Meridian bounced us to /login before doing anything.
+ * The MCP server turns it into the framework's ReauthRequired, so the call answers HTTP 401 and
+ * the hub re-binds and sends the call again.
  */
 export class AuthError extends ToolError {
   constructor(detail: string) {
@@ -46,10 +46,22 @@ function fill(tpl: string, args: Record<string, string>, encode = false): string
   });
 }
 
+const squash = (t: string) => t.replace(/\s+/g, " ").trim();
+
 /** Meridian's AuthInterceptor 302-redirects any not-signed-in request to /login. That is
  *  the app's own "your session is invalid" signal — the 401 seam for the whole adapter. */
 function isLoginRedirect(res: { status: number; location: string | null }): boolean {
   return res.status === 302 && (res.location ?? "").replace(/\?.*$/, "").endsWith("/login");
+}
+
+/**
+ * The native auth artifact a bind carries for one Meridian user: the value of their signed-in
+ * `meridian_device` cookie. The host app's bind endpoint sends it for a real user; the test
+ * users `login` makes one by signing in. It is a credential: it lives only in the MCP server's
+ * store and in this session's cookie jar, never in a tool result or a log line.
+ */
+export interface MeridianAuth {
+  device: string;
 }
 
 /**
@@ -59,39 +71,28 @@ function isLoginRedirect(res: { status: number; location: string | null }): bool
  */
 export class FrontDoor {
   readonly session: Session;
-  private persona: string | null = null;
 
-  constructor(private cfg: AdapterConfig) {
-    this.session = new Session(cfg.baseUrl);
+  constructor(
+    private cfg: AdapterConfig,
+    signal?: AbortSignal,
+  ) {
+    this.session = new Session(cfg.baseUrl, signal);
   }
 
   /**
-   * Establish the caller's session from a resolved BYOA artifact.
-   *   - `session:` — PASS-THROUGH: seed the forwarded `meridian_device`; the visitor is
-   *     already signed in server-side, so we act as them with no credentials of our own.
-   *   - `persona:` — DEV EXCHANGE: mint a fresh signed-in session via passwordless login.
-   * In production only the `session:` path runs (the hub forwards the real cookie); the
-   * persona path exists for local/demo drives where there's no browser session to capture.
+   * Act as the user whose signed-in device cookie the bind carried. The adapter holds no
+   * credentials of its own: an invalid or expired cookie makes Meridian bounce to /login,
+   * which the read/write paths turn into an AuthError (the server answers that with a re-bind).
    */
-  async authenticate(artifact: Artifact): Promise<void> {
-    if (artifact.mode === "session") {
-      if (!artifact.value) throw new AuthError("empty session artifact");
-      this.session.seedCookie(Session.DEVICE_COOKIE, artifact.value);
-      this.persona = `session:${artifact.value.slice(0, 6)}…`;
-      return;
-    }
-    await this.session.get("/login"); // DeviceFilter mints meridian_device here
-    const r = await this.session.post("/login", { userId: artifact.value });
-    // doLogin redirects to `/` on success, `/login?error` on an unknown user.
-    if (r.status !== 302 || (r.location ?? "").includes("/login")) {
-      throw new AuthError(`login as '${artifact.value}' failed (HTTP ${r.status})`);
-    }
-    this.persona = artifact.value;
+  authenticate(auth: MeridianAuth): void {
+    if (!auth || typeof auth.device !== "string" || !auth.device) throw new AuthError("no session in the bind");
+    this.session.seedCookie(Session.DEVICE_COOKIE, auth.device);
   }
 
-  /** Persona-login convenience for direct-engine drivers (verify.ts). */
-  bootstrap(persona: string): Promise<void> {
-    return this.authenticate({ mode: "persona", value: persona });
+  /** Direct-engine drivers (verify.ts): sign in as a demo user the way the login page does, on
+   *  this session's device (so a second call switches user within the same workspace). */
+  async bootstrap(userId: string): Promise<void> {
+    await signIn(this.session, { userId });
   }
 
   async read(tool: ReadTool, args: Record<string, string> = {}): Promise<Row[]> {
@@ -112,15 +113,21 @@ export class FrontDoor {
       );
     }
 
-    return anchors.map((a) => {
+    const rows = anchors.map((a) => {
       const $a = $(a);
       const container = tool.row.container ? $a.closest(tool.row.container) : $a;
       const node = container.length ? container : $a;
       const row: Row = { summary: textOf(node) };
       for (const [key, f] of Object.entries(tool.fields.handle ?? {})) {
         const el = f.selector ? $a.find(f.selector).first() : $a;
-        if (f.text) {
-          row[key] = el.text().replace(/\s+/g, " ").trim();
+        if (f.label !== undefined) {
+          const scope = f.selector ? el : $a;
+          const lab = scope.find("*").filter((_, n) => $(n).children().length === 0 && squash($(n).text()) === f.label).first();
+          const text = squash(lab.next().text());
+          row[key] = f.extract ? (text.match(new RegExp(f.extract))?.[1] ?? "") : text;
+        } else if (f.text) {
+          const text = squash(el.text());
+          row[key] = f.extract ? (text.match(new RegExp(f.extract))?.[1] ?? "") : text;
         } else {
           const raw = el.attr(f.attr ?? "") ?? "";
           row[key] = f.extract ? (raw.match(new RegExp(f.extract))?.[1] ?? "") : raw.trim();
@@ -128,6 +135,23 @@ export class FrontDoor {
       }
       return row;
     });
+    // Get-by-id reads over a list page: keep only the rows whose handle equals the call's args.
+    return tool.match ? rows.filter((row) => tool.match!.every((k) => row[k] === args[k])) : rows;
+  }
+
+  /**
+   * A `single` read: one record for the entity the args name. Holds the args the tool declares,
+   * then the handle fields, then the summary. Throws a ToolError when the page has no such record.
+   */
+  async readRecord(tool: ReadTool, args: Record<string, string> = {}): Promise<Record<string, unknown>> {
+    const rows = await this.read(tool, args);
+    const key = Object.fromEntries(Object.keys(tool.args ?? {}).filter((k) => k in args).map((k) => [k, args[k]]));
+    if (tool.rowsAs) return { ...key, [tool.rowsAs]: rows };
+    if (rows.length === 0) {
+      throw new ToolError(`${tool.name}: not found: no record for ${JSON.stringify(key)} (or the caller may not see it)`);
+    }
+    const { summary, ...fields } = rows[0];
+    return { ...key, ...fields, summary };
   }
 
   async write(tool: WriteTool, args: Record<string, string>): Promise<{ ok: boolean; id: string; created?: string }> {
@@ -175,7 +199,14 @@ export class FrontDoor {
       const rt = this.cfg.readTools.find((t) => t.name === tool.verify!.via);
       if (!rt) throw new ToolError(`${tool.name}: verify read-tool '${tool.verify.via}' not found`);
       // Pass the write's args through — the verify read may need them (e.g. a caseId in its path).
-      const rows = await this.read(rt, args);
+      let rows: Row[];
+      try {
+        rows = await this.read(rt, args);
+      } catch (e) {
+        // The POST already went through: a lost session now must not ask for a re-bind and a re-run.
+        if (e instanceof AuthError) throw new ToolError(`${tool.name}: could not check the write: ${e.message}`);
+        throw e;
+      }
       const handle = Object.fromEntries(tool.handle.map((k) => [k, args[k]]));
       if (rows.some((row) => tool.handle.every((k) => row[k] === args[k]))) {
         throw new ToolError(`${tool.name}: write did not take — handle ${JSON.stringify(handle)} still present.`);

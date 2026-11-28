@@ -28,13 +28,13 @@ import java.util.Map;
  * cookies included). We resolve the caller from the {@code meridian_device}
  * cookie — the exact same session Meridian's own pages trust.
  *
- * OAuth-style broker flow (MCP spec 2025-11-25): the app does NOT talk to the
- * hub, and the device cookie never reaches it. We hand identity + the artifact
- * ({@code session:<meridian_device>}) to the MCP adapter's {@code /auth/bind};
- * the adapter caches the artifact, mints an audience-bound JWT referencing it,
- * and registers that JWT with the hub. On each tool call the adapter validates
- * the JWT and exchanges it for the cached artifact — credential-blind end to
- * end. Requires a signed-in Meridian session.
+ * The app does NOT talk to the hub, and the device cookie never reaches it. We
+ * hand identity + the native artifact ({@code {device: <meridian_device>}}) to
+ * the MCP adapter's {@code /bind} (an @dioschub/mcp-server route, authenticated
+ * by the adapter's admin key). The adapter stores the artifact, mints an opaque
+ * audience-bound handle for it, and binds that handle to the hub connection. On
+ * each tool call the adapter resolves the handle back to this session:
+ * credential-blind end to end. Requires a signed-in Meridian session.
  */
 @RestController
 @RequestMapping("/api/diosc")
@@ -65,7 +65,7 @@ public class DioscBindController {
         if (wsId == null) {
             return ResponseEntity.badRequest().body(Map.of("error", "wsId is required"));
         }
-        if (!props.isConfigured() || props.getMcpUrl().isBlank()) {
+        if (!props.isConfigured() || props.getMcpUrl().isBlank() || props.getMcpAdminKey().isBlank()) {
             return ResponseEntity.status(503).body(Map.of("error", "assistant not configured"));
         }
 
@@ -75,33 +75,30 @@ public class DioscBindController {
             return ResponseEntity.status(401).body(Map.of("error", "sign in before binding the assistant"));
         }
 
-        // The artifact names WHICH session to act as; the adapter turns it into a JWT.
+        // The artifact names WHICH session to act as; the adapter swaps it for a handle.
         Map<String, Object> identity = new LinkedHashMap<>();
         identity.put("userId", u.id);
         identity.put("username", (u.first + " " + u.last).trim());
         identity.put("role", Map.of("id", u.accessRole.key, "name", u.accessRole.key));
-        String artifact = "session:" + device;
 
+        // The framework's bind body: the hub connection id (wsId), the native artifact, the identity.
         Map<String, Object> payload = new LinkedHashMap<>();
-        payload.put("wsId", wsId);
+        payload.put("connectionId", wsId);
+        payload.put("artifacts", Map.of("device", device));
         payload.put("identity", identity);
-        payload.put("artifact", artifact);
 
-        HttpRequest.Builder builder = HttpRequest.newBuilder()
-                .uri(URI.create(props.getMcpUrl().replaceAll("/$", "") + "/auth/bind"))
+        HttpRequest req = HttpRequest.newBuilder()
+                .uri(URI.create(props.getMcpUrl().replaceAll("/$", "") + "/bind"))
                 .timeout(Duration.ofSeconds(10))
-                .header("content-type", "application/json");
-        if (!props.getBindSecret().isBlank()) {
-            builder.header("x-bind-secret", props.getBindSecret());
-        }
-        HttpRequest req = builder
+                .header("content-type", "application/json")
+                .header("x-admin-key", props.getMcpAdminKey())
                 .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(payload)))
                 .build();
 
         HttpResponse<String> res = HTTP.send(req, HttpResponse.BodyHandlers.ofString());
         if (res.statusCode() < 200 || res.statusCode() >= 300) {
             // Never log the payload — it carries the device artifact.
-            log.error("adapter /auth/bind failed ({}) for ws={} user={}", res.statusCode(), wsId, u.id);
+            log.error("adapter /bind failed ({}) for ws={} user={}", res.statusCode(), wsId, u.id);
             return ResponseEntity.status(502).body(Map.of("error", "bind failed"));
         }
 

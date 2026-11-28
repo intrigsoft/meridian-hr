@@ -34,7 +34,7 @@ restart resets every sandbox to seed — intentional for a public demo.
 ## Quickstart
 
 ```bash
-./gradlew bootRun          # http://localhost:8080
+./gradlew bootRun          # http://localhost:3020
 ```
 
 Sign in as one of the sample personas (passwordless demo login) — note how the left
@@ -63,9 +63,9 @@ tutorial/                        copy-paste material for the DioscHub tutorial
 Starting from this branch, the DioscHub tutorial builds (in order): the embedded
 **assistant rail** in the app shell, a **BYOA bind endpoint** (`/api/diosc/bind`),
 and a **front-door MCP adapter** (`mcp-adapter/`) that drives Meridian's HTML the
-way a browser does — reading pages, submitting the same forms — as a **token
-broker** that issues audience-bound JWTs per the MCP authorization spec
-(2025-11-25). The finished version is on the
+way a browser does — reading pages, submitting the same forms — built on
+`@dioschub/mcp-server`, which keeps the user's session on the adapter and gives
+the hub only an opaque, audience-bound handle. The finished version is on the
 [`production`](../../tree/production) branch; `git diff main..production` is
 exactly the integration.
 

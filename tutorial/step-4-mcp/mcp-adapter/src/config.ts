@@ -14,10 +14,13 @@ export interface FieldExtract {
   selector?: string;
   /** Attribute to read (e.g. a form's `action`, or a hidden input's `value`). Ignored when `text`. */
   attr?: string;
-  /** Regex with one capture group to pull the id out of the attribute; omit for the whole value. */
+  /** Regex with one capture group, run on the attribute (or the text, with `text` / `label`); omit for the whole value. */
   extract?: string;
   /** Read the element's visible text instead of an attribute (for labels that live in markup, not attrs). */
   text?: boolean;
+  /** Read a labelled value: the text of the element right after the one whose text is exactly this
+   *  label (a "Type · Annual leave" fact row). Searched under `selector`, or the whole row. */
+  label?: string;
 }
 
 export interface ReadTool {
@@ -38,6 +41,16 @@ export interface ReadTool {
     handle?: Record<string, FieldExtract>;
     summary: { text: true };
   };
+  /** A get-by-id read: answer one record (an object), not a list. The record holds the call's
+   *  args, the handle fields and the summary; no row is a tool error ("not found"). The hub's
+   *  approval gate reads a companion's answer as one record to diff it before and after a write. */
+  single?: boolean;
+  /** With `single`, for an entity made of rows (a template's steps): the record holds the rows
+   *  under this key instead of one row's fields, and zero rows is still a record. */
+  rowsAs?: string;
+  /** Get-by-id over a list page: keep only the rows whose handle fields equal the same-named
+   *  args (e.g. `["id"]`). No matching row → an empty list (not visible, or not pending any more). */
+  match?: string[];
   /** Text that means "legitimately empty / not permitted / page loaded but no rows" → return [].
    *  Absence of both rows and any marker means the page shape changed → fail loud. */
   emptyMarkers?: string[];
@@ -80,7 +93,7 @@ export interface AdapterConfig {
 }
 
 export const config: AdapterConfig = {
-  baseUrl: process.env.MERIDIAN_BASE_URL ?? "https://meridian-hr-staging.up.railway.app",
+  baseUrl: process.env.MERIDIAN_URL ?? process.env.MERIDIAN_BASE_URL ?? "https://meridian-hr-staging.up.railway.app",
 
   readTools: [
     // ---- leave ----
@@ -198,6 +211,7 @@ export const config: AdapterConfig = {
         summary: { text: true },
       },
       // The profile wrapper always renders (even for a bad id → "not found" text), so no empty marker.
+      single: true,
     },
 
     // ---- onboarding (chain: cases → steps → complete) ----
@@ -353,6 +367,7 @@ export const config: AdapterConfig = {
       path: "/settings",
       row: { anchor: "div[style*='max-width:900px']" },
       fields: { summary: { text: true } },
+      single: true,
     },
     {
       name: "get_org_structure",
@@ -360,6 +375,7 @@ export const config: AdapterConfig = {
       path: "/org",
       row: { anchor: "div[style*='max-width:900px']" },
       fields: { summary: { text: true } },
+      single: true,
     },
     {
       name: "get_roles_and_access",
@@ -369,6 +385,7 @@ export const config: AdapterConfig = {
       path: "/roles",
       row: { anchor: "div[style*='max-width:900px']" },
       fields: { summary: { text: true } },
+      single: true,
     },
     {
       name: "get_audit_log",
@@ -420,6 +437,7 @@ export const config: AdapterConfig = {
       // with the rest of the form).
       row: { anchor: "form[action='/time/save']" },
       fields: { summary: { text: true } },
+      single: true,
     },
 
     // ---- profile (self-service side) ----
@@ -452,8 +470,8 @@ export const config: AdapterConfig = {
     {
       name: "get_onboarding_template",
       description:
-        "Get one onboarding template's steps. Each row has `tplId`, `stepId`, and `title` (pass tplId + " +
-        "stepId to edit_template_step) plus a `summary`. Step settings (system, owner, due offset, " +
+        "Get one onboarding template: `tplId` and its `steps`. Each step has `tplId`, `stepId`, and " +
+        "`title` (pass tplId + stepId to edit_template_step) plus a `summary`. Step settings (system, owner, due offset, " +
         "depends-on, auto/doc toggles) live in form controls — edit them via edit_template_step. HR only.",
       path: "/onboarding/templates/${tplId}",
       args: { tplId: { required: true, description: "Template id from list_onboarding_templates, e.g. tpl-eng" } },
@@ -468,6 +486,8 @@ export const config: AdapterConfig = {
       },
       // The editor always renders its "Add step" control, even for a template with zero steps.
       emptyMarkers: ["Add step"],
+      single: true,
+      rowsAs: "steps",
     },
 
     // ---- performance (review detail) ----
@@ -485,6 +505,7 @@ export const config: AdapterConfig = {
       },
       row: { anchor: "div[style*='max-width:860px']" },
       fields: { summary: { text: true } },
+      single: true,
     },
 
     // ---- recruitment (full ATS reads) ----
@@ -516,6 +537,7 @@ export const config: AdapterConfig = {
       args: { id: { required: true, description: "Requisition id, e.g. REQ-2044" } },
       row: { anchor: "div[style*='max-width:840px']" },
       fields: { summary: { text: true } },
+      single: true,
     },
     {
       name: "get_pipeline",
@@ -542,6 +564,150 @@ export const config: AdapterConfig = {
       args: { id: { required: true, description: "Candidate id, e.g. REQ-2044-jonas.meyer" } },
       row: { anchor: "div[style*='max-width:900px']" },
       fields: { summary: { text: true } },
+      single: true,
+    },
+
+    // ---- get-by-id reads: one entity, keyed by the same id its writes take ----
+    // The hub's approval gate can call these as a write's "companion" to show the before-state
+    // (see COMPANIONS in hints.ts).
+    {
+      name: "get_leave_request",
+      description:
+        "Get one leave request by id: requester, type, dates, working days, coverage, approver, status " +
+        "and history. The same request drawer the app opens from My leave or Approvals.",
+      path: "/approvals?req=${id}",
+      args: { id: { required: true, description: "Leave request id, e.g. R-1048" } },
+      // The slide-over drawer panel. No drawer (unknown id) → the page heading only → not found.
+      row: { anchor: "div[style*='width:472px']" },
+      fields: {
+        handle: {
+          // Header: "<name> <status pill>" over "<role> · <request id>".
+          id: { selector: "div[style*='margin-top:2px']", text: true, extract: "·\\s*(\\S+)$" },
+          status: { selector: "span[style*='border-radius:20px']", text: true },
+          requester: { selector: "span[style*='font-size:16px']", text: true },
+          // The facts card: label → value rows.
+          type: { label: "Type" },
+          startDate: { label: "Dates", extract: "^(.+?)(?: – .*)?$" },
+          endDate: { label: "Dates", extract: "(?:.* – )?(.+)$" },
+          days: { label: "Working days" },
+          coverage: { label: "Coverage" },
+          approver: { label: "Approver" },
+          submitted: { label: "Submitted" },
+        },
+        summary: { text: true },
+      },
+      single: true,
+      emptyMarkers: ["Leave approvals"],
+    },
+    {
+      name: "get_timesheet_approval",
+      description:
+        "Get one submitted timesheet awaiting the signed-in approver's decision, by `empId` + `week` " +
+        "(as in list_time_approvals). Empty when it is not pending or the caller is not an approver.",
+      path: "/time",
+      args: {
+        empId: { required: true, description: "Employee id whose timesheet it is, e.g. marcus.reid" },
+        week: { required: true, description: "Week-start date of the timesheet, e.g. 2026-07-06" },
+      },
+      row: {
+        anchor: "form[action*='/time/approve']",
+        container: "div[style*='padding:10px 12px']",
+      },
+      fields: {
+        handle: {
+          empId: { selector: "input[name='empId']", attr: "value" },
+          week: { selector: "input[name='week']", attr: "value" },
+        },
+        summary: { text: true },
+      },
+      match: ["empId", "week"],
+      emptyMarkers: ["Recent weeks"],
+      single: true,
+    },
+    {
+      name: "get_job_change",
+      description:
+        "Get one open job-change request by id: employee, type, effective date, the proposed diffs and " +
+        "the reason. Empty when it is no longer open or the caller may not see it.",
+      path: "/job-changes",
+      args: { id: { required: true, description: "Job-change request id, e.g. jc-seed-sarah.chen-promotion" } },
+      row: {
+        anchor: "form[action*='/job-changes/'][action*='/cancel']",
+        container: "div[style*='padding:17px 20px']",
+      },
+      fields: {
+        handle: { id: { attr: "action", extract: "/job-changes/(.+)/cancel" } },
+        summary: { text: true },
+      },
+      match: ["id"],
+      emptyMarkers: ["Pending approval", "managed by managers"],
+      single: true,
+    },
+    {
+      name: "get_profile_change",
+      description:
+        "Get one sensitive profile-change request awaiting HR approval, by `empId` + `cid` (as in " +
+        "list_profile_change_approvals): the field and its old → new value. HR only; empty otherwise.",
+      path: "/directory/${empId}",
+      args: {
+        empId: { required: true, description: "Employee id, e.g. sarah.chen" },
+        cid: { required: true, description: "Change request id (from list_profile_change_approvals)" },
+      },
+      row: {
+        anchor: "form[action*='/change/'][action*='/approve']",
+        container: "div[style*='padding:12px 14px']",
+      },
+      fields: {
+        handle: {
+          empId: { attr: "action", extract: "/directory/([^/]+)/change/" },
+          cid: { attr: "action", extract: "/change/([^/]+)/approve" },
+        },
+        summary: { text: true },
+      },
+      match: ["empId", "cid"],
+      emptyMarkers: ["Job title"],
+      single: true,
+    },
+    {
+      name: "get_onboarding_case",
+      description:
+        "Get one onboarding case by id: the new hire, start date, progress, and every step with its " +
+        "owner and state (done, in progress, blocked). Manager/HR only.",
+      path: "/onboarding/case/${caseId}",
+      args: { caseId: { required: true, description: "Onboarding case id, e.g. onb-anna" } },
+      row: { anchor: "div[style*='max-width:1000px']" },
+      fields: { summary: { text: true } },
+      single: true,
+    },
+    {
+      name: "get_offboarding_case",
+      description:
+        "Get one active offboarding (exit) case by id: employee, exit type, last day, and the checklist " +
+        "with each task's state. Empty when the case is no longer active or the caller may not see it.",
+      path: "/offboarding",
+      args: { caseId: { required: true, description: "Offboarding case id (from list_offboarding)" } },
+      row: {
+        anchor: "form[action*='/offboarding/'][action*='/cancel']",
+        container: "div[style*='padding:18px 20px']",
+      },
+      fields: {
+        handle: { caseId: { attr: "action", extract: "/offboarding/(.+)/cancel" } },
+        summary: { text: true },
+      },
+      match: ["caseId"],
+      emptyMarkers: ["No offboarding in progress", "Active exits", "available to managers"],
+      single: true,
+    },
+    {
+      name: "get_cycle",
+      description:
+        "Get one review cycle by id: name, status, type, timeline, and its competencies with weights. " +
+        "The cycle designer page; HR only.",
+      path: "/performance/designer?cycle=${cycle}",
+      args: { cycle: { required: true, description: "Review cycle id (from list_cycles)" } },
+      row: { anchor: "div[style*='max-width:920px']" },
+      fields: { summary: { text: true } },
+      single: true,
     },
   ],
 
