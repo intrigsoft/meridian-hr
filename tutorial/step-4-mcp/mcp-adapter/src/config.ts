@@ -546,6 +546,126 @@ export const config: AdapterConfig = {
       row: { anchor: "div[style*='max-width:900px']" },
       fields: { summary: { text: true } },
     },
+
+    // ---- get-by-id reads: one entity, keyed by the same id its writes take ----
+    // The hub's approval gate can call these as a write's "companion" to show the before-state
+    // (see COMPANIONS in hints.ts).
+    {
+      name: "get_leave_request",
+      description:
+        "Get one leave request by id: requester, type, dates, working days, coverage, approver, status " +
+        "and history. The same request drawer the app opens from My leave or Approvals.",
+      path: "/approvals?req=${id}",
+      args: { id: { required: true, description: "Leave request id, e.g. R-1048" } },
+      // The slide-over drawer panel. No drawer (unknown id) → the page heading only → empty.
+      row: { anchor: "div[style*='width:472px']" },
+      fields: { summary: { text: true } },
+      emptyMarkers: ["Leave approvals"],
+    },
+    {
+      name: "get_timesheet_approval",
+      description:
+        "Get one submitted timesheet awaiting the signed-in approver's decision, by `empId` + `week` " +
+        "(as in list_time_approvals). Empty when it is not pending or the caller is not an approver.",
+      path: "/time",
+      args: {
+        empId: { required: true, description: "Employee id whose timesheet it is, e.g. marcus.reid" },
+        week: { required: true, description: "Week-start date of the timesheet, e.g. 2026-07-06" },
+      },
+      row: {
+        anchor: "form[action*='/time/approve']",
+        container: "div[style*='padding:10px 12px']",
+      },
+      fields: {
+        handle: {
+          empId: { selector: "input[name='empId']", attr: "value" },
+          week: { selector: "input[name='week']", attr: "value" },
+        },
+        summary: { text: true },
+      },
+      match: ["empId", "week"],
+      emptyMarkers: ["Recent weeks"],
+    },
+    {
+      name: "get_job_change",
+      description:
+        "Get one open job-change request by id: employee, type, effective date, the proposed diffs and " +
+        "the reason. Empty when it is no longer open or the caller may not see it.",
+      path: "/job-changes",
+      args: { id: { required: true, description: "Job-change request id, e.g. jc-seed-sarah.chen-promotion" } },
+      row: {
+        anchor: "form[action*='/job-changes/'][action*='/cancel']",
+        container: "div[style*='padding:17px 20px']",
+      },
+      fields: {
+        handle: { id: { attr: "action", extract: "/job-changes/(.+)/cancel" } },
+        summary: { text: true },
+      },
+      match: ["id"],
+      emptyMarkers: ["Pending approval", "managed by managers"],
+    },
+    {
+      name: "get_profile_change",
+      description:
+        "Get one sensitive profile-change request awaiting HR approval, by `empId` + `cid` (as in " +
+        "list_profile_change_approvals): the field and its old → new value. HR only; empty otherwise.",
+      path: "/directory/${empId}",
+      args: {
+        empId: { required: true, description: "Employee id, e.g. sarah.chen" },
+        cid: { required: true, description: "Change request id (from list_profile_change_approvals)" },
+      },
+      row: {
+        anchor: "form[action*='/change/'][action*='/approve']",
+        container: "div[style*='padding:12px 14px']",
+      },
+      fields: {
+        handle: {
+          empId: { attr: "action", extract: "/directory/([^/]+)/change/" },
+          cid: { attr: "action", extract: "/change/([^/]+)/approve" },
+        },
+        summary: { text: true },
+      },
+      match: ["empId", "cid"],
+      emptyMarkers: ["Job title"],
+    },
+    {
+      name: "get_onboarding_case",
+      description:
+        "Get one onboarding case by id: the new hire, start date, progress, and every step with its " +
+        "owner and state (done, in progress, blocked). Manager/HR only.",
+      path: "/onboarding/case/${caseId}",
+      args: { caseId: { required: true, description: "Onboarding case id, e.g. onb-anna" } },
+      row: { anchor: "div[style*='max-width:1000px']" },
+      fields: { summary: { text: true } },
+    },
+    {
+      name: "get_offboarding_case",
+      description:
+        "Get one active offboarding (exit) case by id: employee, exit type, last day, and the checklist " +
+        "with each task's state. Empty when the case is no longer active or the caller may not see it.",
+      path: "/offboarding",
+      args: { caseId: { required: true, description: "Offboarding case id (from list_offboarding)" } },
+      row: {
+        anchor: "form[action*='/offboarding/'][action*='/cancel']",
+        container: "div[style*='padding:18px 20px']",
+      },
+      fields: {
+        handle: { caseId: { attr: "action", extract: "/offboarding/(.+)/cancel" } },
+        summary: { text: true },
+      },
+      match: ["caseId"],
+      emptyMarkers: ["No offboarding in progress", "Active exits", "available to managers"],
+    },
+    {
+      name: "get_cycle",
+      description:
+        "Get one review cycle by id: name, status, type, timeline, and its competencies with weights. " +
+        "The cycle designer page; HR only.",
+      path: "/performance/designer?cycle=${cycle}",
+      args: { cycle: { required: true, description: "Review cycle id (from list_cycles)" } },
+      row: { anchor: "div[style*='max-width:920px']" },
+      fields: { summary: { text: true } },
+    },
   ],
 
   writeTools: [
