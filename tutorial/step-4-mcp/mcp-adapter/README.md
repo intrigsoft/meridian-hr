@@ -47,10 +47,7 @@ session is allowed to act. There is no side door to bypass.
 
 ## Run
 
-`@dioschub/mcp-server` is a `file:` dependency on a local checkout of the framework
-(`../../../../../dioschub-mcp-server-node-wt-test-users`: `intrigsoft/dioschub-mcp-server-node`
-PR #9, built with `npm run build`). It becomes a version
-once PR #9 is released; until then the Docker image does not build.
+The adapter uses `@dioschub/mcp-server` 0.5.0 or later from npm. Test users came in 0.5.0.
 
 ```bash
 # 1. Meridian (repo root, JDK 21): http://localhost:3020
