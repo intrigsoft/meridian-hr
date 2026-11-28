@@ -1,6 +1,7 @@
 /**
- * End-to-end verification against live staging. Exercises the engine directly (not the
- * MCP transport) so each domain slice can be proven in one run. This is the harness the
+ * End-to-end verification against a running Meridian (MERIDIAN_URL, default staging).
+ * Exercises the engine directly (not the MCP transport) so each domain slice can be proven
+ * in one run; scripts/verify-local.ts covers the MCP server itself. This is the harness the
  * overnight loop uses per domain — extend it as tools are added.
  *
  * Proves, for the leave slice:
@@ -50,7 +51,7 @@ async function main(): Promise<void> {
   console.log(`\n[EMPLOYEE sarah.chen] pending queue: ${empQueue.length} (expect 0)`);
   assert(empQueue.length === 0, "employee is not an approver — queue must be empty");
 
-  console.log("\n✅ leave slice verified end-to-end against staging");
+  console.log("\n✅ leave slice verified end-to-end");
 
   // --- Time: read pending timesheets + approve one (composite empId+week handle) ---
   const tm = new FrontDoor(config);
@@ -81,7 +82,7 @@ async function main(): Promise<void> {
   console.log(`\n[EMPLOYEE sarah.chen] pending timesheets: ${empTimeQueue.length} (expect 0)`);
   assert(empTimeQueue.length === 0, "employee is not an approver — timesheet queue must be empty");
 
-  console.log("\n✅ time slice verified end-to-end against staging");
+  console.log("\n✅ time slice verified end-to-end");
 
   // --- Job changes: approve + reject (path-id, HR-only) ---
   const jcList = config.readTools.find((t) => t.name === "list_job_changes")!;
@@ -120,7 +121,7 @@ async function main(): Promise<void> {
   console.log(`\n[EMPLOYEE sarah.chen] pending job changes: ${jcEmpQueue.length} (expect 0)`);
   assert(jcEmpQueue.length === 0, "employee may not view/approve job changes");
 
-  console.log("\n✅ jobchange slice verified end-to-end against staging");
+  console.log("\n✅ jobchange slice verified end-to-end");
 
   // --- Recruitment: approve a requisition pending approval (HR-only, path-id) ---
   const reqList = config.readTools.find((t) => t.name === "list_requisition_approvals")!;
@@ -147,7 +148,7 @@ async function main(): Promise<void> {
   console.log(`\n[EMPLOYEE sarah.chen] requisition approvals: ${rcEmpQueue.length} (expect 0)`);
   assert(rcEmpQueue.length === 0, "employee may not view/approve requisitions");
 
-  console.log("\n✅ recruitment (requisition approval) slice verified end-to-end against staging");
+  console.log("\n✅ recruitment (requisition approval) slice verified end-to-end");
 
   // --- Directory: search + get_employee (read-args; base-role, available to everyone) ---
   const search = config.readTools.find((t) => t.name === "search_directory")!;
@@ -172,7 +173,7 @@ async function main(): Promise<void> {
   assert(prof[0].summary.includes("Sarah Chen"), "profile summary should contain the employee's name");
   console.log(`   summary(head): ${prof[0].summary.slice(0, 140)}…`);
 
-  console.log("\n✅ directory slice verified end-to-end against staging");
+  console.log("\n✅ directory slice verified end-to-end");
 
   // --- Onboarding: cases → steps → complete a step (chain; verify-by-absence) ---
   const obCases = config.readTools.find((t) => t.name === "list_onboarding_cases")!;
@@ -219,7 +220,7 @@ async function main(): Promise<void> {
   console.log(`\n[EMPLOYEE] onboarding cases: ${obEmpCases.length} (expect 0 — restricted)`);
   assert(obEmpCases.length === 0, "employee may not view onboarding");
 
-  console.log("\n✅ onboarding slice verified end-to-end against staging");
+  console.log("\n✅ onboarding slice verified end-to-end");
 
   // --- Offboarding: toggle a checklist task, proven by the case's progress changing ---
   const offList = config.readTools.find((t) => t.name === "list_offboarding")!;
@@ -257,7 +258,7 @@ async function main(): Promise<void> {
   console.log(`\n[EMPLOYEE] offboarding cases: ${offEmpCases.length} (expect 0 — restricted)`);
   assert(offEmpCases.length === 0, "employee may not view offboarding");
 
-  console.log("\n✅ offboarding slice verified end-to-end against staging");
+  console.log("\n✅ offboarding slice verified end-to-end");
 
   // --- Profile: employee submits a sensitive change → HR approves (cross-persona, one workspace) ---
   const submitName = config.writeTools.find((t) => t.name === "submit_legal_name_change")!;
@@ -283,7 +284,7 @@ async function main(): Promise<void> {
   console.log(`[HR] pending after approve: ${pendAfter.length} (was ${pend.length})`);
   assert(!pendAfter.some((c) => c.cid === chg.cid), "approved change should leave the pending list");
 
-  console.log("\n✅ profile slice verified end-to-end against staging");
+  console.log("\n✅ profile slice verified end-to-end");
 
   // --- Performance (read-only): cycles + reviews, with RBAC scoping ---
   const listCycles = config.readTools.find((t) => t.name === "list_cycles")!;
@@ -310,7 +311,7 @@ async function main(): Promise<void> {
   console.log(`\n[EMPLOYEE sarah.chen] own reviews: ${ownReviews.length}`);
   assert(ownReviews.every((r) => r.emp === "sarah.chen"), "employee must see only their own review row(s)");
 
-  console.log("\n✅ performance slice verified end-to-end against staging");
+  console.log("\n✅ performance slice verified end-to-end");
 
   // --- Analytics (read-only): dashboard region, RBAC-gated ---
   const getAnalytics = config.readTools.find((t) => t.name === "get_analytics")!;
@@ -331,7 +332,7 @@ async function main(): Promise<void> {
     "employee should get the restricted analytics message, no data",
   );
 
-  console.log("\n✅ analytics slice verified end-to-end against staging");
+  console.log("\n✅ analytics slice verified end-to-end");
 
   // --- Admin (read-only): settings / org / roles / audit, HR-gated ---
   const getSettings = config.readTools.find((t) => t.name === "get_admin_settings")!;
@@ -365,7 +366,7 @@ async function main(): Promise<void> {
     "employee must be blocked from admin settings",
   );
 
-  console.log("\n✅ admin slice verified end-to-end against staging");
+  console.log("\n✅ admin slice verified end-to-end");
 }
 
 main().catch((e) => {
