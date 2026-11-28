@@ -14,11 +14,12 @@
     "fake-hub": "tsx scripts/fake-hub.ts"
   },
   "dependencies": {
-    "@dioschub/mcp-server": "file:../../../../../dioschub-mcp-server-node-wt-test-users",
+    "@dioschub/mcp-server": "^0.5.0",
     "cheerio": "^1.0.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@types/express": "^5.0.6",
     "@types/node": "^20.16.0",
     "tsx": "^4.19.2",
     "typescript": "^5.6.3"
