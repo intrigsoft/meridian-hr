@@ -1,5 +1,14 @@
 # Meridian HR — Front-Door MCP Adapter · Build Progress
 
+## ✅ ADDENDUM — on @dioschub/mcp-server, test users, companion reads (2026-11-28)
+
+The raw-SDK server, its HTTP transport and the JWT broker are replaced by `@dioschub/mcp-server`
+(transport, `/bind`, handles, test-user routes). The artifact is `{ device }`; the `persona:` and
+stdio paths are gone. Test users sign in through Meridian's login form (`src/login.ts`). Seven
+get-by-id reads give every entity-changing write a companion read (`src/hints.ts`): 121 tools.
+`npm run verify:local` checks the server against a running Meridian and a fake hub. The sections
+below are the earlier log.
+
 ## ✅ ADDENDUM — full-surface expansion 28 → 114 tools (2026-07-16)
 
 Every remaining Meridian route (minus a deliberate skip list) is now covered: **114 tools
