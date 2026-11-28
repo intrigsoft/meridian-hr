@@ -21,10 +21,10 @@ public class DioscProperties {
     private String assistantId = "";
     /** Host BYOA bind route the kit POSTs to. */
     private String bindEndpoint = "/api/diosc/bind";
-    /** Base URL of the MCP adapter — the token broker the bind endpoint hands sessions to. */
+    /** Base URL of the MCP adapter, which the bind endpoint hands sessions to. */
     private String mcpUrl = "";
-    /** Shared secret authenticating the app to the adapter's /auth/bind. Never rendered. */
-    private String bindSecret = "";
+    /** The adapter's admin key (its MCP_ADMIN_KEY), authenticating the app to the adapter's /bind. Never rendered. */
+    private String mcpAdminKey = "";
 
     /** True once the assistant is configured enough to mount the real kit. */
     public boolean isConfigured() {
@@ -71,11 +71,11 @@ public class DioscProperties {
         this.mcpUrl = mcpUrl;
     }
 
-    public String getBindSecret() {
-        return bindSecret;
+    public String getMcpAdminKey() {
+        return mcpAdminKey;
     }
 
-    public void setBindSecret(String bindSecret) {
-        this.bindSecret = bindSecret;
+    public void setMcpAdminKey(String mcpAdminKey) {
+        this.mcpAdminKey = mcpAdminKey;
     }
 }
